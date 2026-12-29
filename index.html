@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scram</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Score keeper for Scram, a two-player darts game.">
+<meta name="theme-color" content="#0e0d0c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Scram">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="preload" href="ranchers.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="app"></main>
+<div id="live" class="sr-only" aria-live="polite"></div>
+<dialog id="confirm">
+  <p id="confirm-text"></p>
+  <div class="row">
+    <button type="button" class="btn" data-answer="no">Cancel</button>
+    <button type="button" class="btn danger" data-answer="yes" id="confirm-yes"></button>
+  </div>
+</dialog>
+<div id="flash"></div>
+<canvas id="confetti" hidden></canvas>
+<div id="big" hidden>
+  <div class="name"></div>
+  <div class="n180">180</div>
+  <div class="words">One hundred and eighty!</div>
+  <div class="hint">Tap to carry on</div>
+</div>
+<div id="rotate">Turn your phone upright to keep score.</div>
+<script src="rules.js"></script>
+<script src="store.js"></script>
+<script src="board.js"></script>
+<script src="fx.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
