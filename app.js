@@ -31,6 +31,7 @@
       return `
       <section class="start ${opening ? 'landing' : ''}">
         ${ScramBoard.litBoard({ dart: true })}
+        <div class="panel">
         <h1>Scram</h1>
         ${live ? `<button class="btn primary resume" data-do="resume">Resume game<small>${esc(game.players[0])} v ${esc(game.players[1])}</small></button>` : ''}
         <form id="setup" autocomplete="off">
@@ -42,6 +43,7 @@
           <button class="btn ${live ? '' : 'primary'} big">${live ? 'Start new game' : 'Start game'}</button>
         </form>
         <div class="row"><button class="btn quiet" data-do="history">History</button>${soundButton()}</div>
+        </div>
       </section>`;
     },
 
@@ -67,6 +69,7 @@
       <section class="card bull">
         <header><button class="btn quiet" data-do="leavebull">‹ Back</button></header>
         ${ScramBoard.litBoard()}
+        <div class="panel">
         <h2>Closest to the bull</h2>
         ${bull.rethrows
           ? '<p class="again">Too close! Both throw again.</p>'
@@ -76,6 +79,7 @@
           <div class="pick">${[0, 1].map((i) => `<button class="btn name" data-do="closest" data-v="${i}"><span class="fit">${names[i]}</span></button>`).join('')}</div>
           <button class="btn" data-do="tooclose">Too close to call, throw again</button>
         </div>
+        </div>
       </section>`;
     },
 
@@ -83,7 +87,7 @@
       const s = R.getState(game);
       const bowling = s.role === 'bowler';
       return `
-      <section class="game ${s.role}">
+      <section class="game ${s.role} ${s.innings === 1 ? 'chase' : ''}">
         <header>
           <button class="btn quiet" data-do="home">‹ Home</button>
           <div><span>${s.innings === 0 ? '1st' : '2nd'} innings</span>${soundButton()}</div>
@@ -114,7 +118,7 @@
       const s = R.getState(game);
       const [batter, bowler] = [s.batter, s.bowler].map((i) => esc(game.players[i]));
       return `
-      <section class="card">
+      <section class="card two">
         <div class="tv push">
           <p class="bar">End of 1st innings</p>
           <div class="line"><span class="fit">${batter}</span><b class="chalk">${s.firstScore}</b></div>
@@ -122,6 +126,7 @@
           <div class="chalk huge fit">${s.pointsNeeded}</div>
           <p class="lead fit">${bowler} needs <b>${s.pointsNeeded}</b> to win</p>
         </div>
+        <div class="panel">
         <div class="swap">
           <h3>Swap roles</h3>
           <p><b>${bowler}</b> is now the Batter and throws first</p>
@@ -131,6 +136,7 @@
           <button class="btn primary big" data-do="second">Start 2nd innings</button>
           <button class="btn" data-do="undo">Undo last dart</button>
         </div>
+        </div>
       </section>`;
     },
 
@@ -138,13 +144,16 @@
       const s = R.getState(game);
       const { winner, margin, draw } = s.result;
       return `
-      <section class="card result">
+      <section class="card two result">
         <div class="beam"></div>
+        <div class="panel">
         <p class="eyebrow push">Final score</p>
         ${draw
           ? '<h2 class="winner draw fit">It’s a draw</h2>'
           : `<h2 class="winner fit">${esc(game.players[winner])}</h2><h3 class="wins">wins</h3>`}
         <p class="lead">${draw ? 'Nothing between you' : 'by <b>' + plural(margin, 'point') + '</b>'}</p>
+        </div>
+        <div class="panel">
         <div class="scores">${[0, 1].map((i) => `
           <div class="score ${winner === i ? 'on' : ''}">
             <div class="who fit">${esc(game.players[i])}</div>
@@ -158,6 +167,7 @@
             <button class="btn quiet" data-do="undo">Undo last dart</button>
             <button class="btn quiet" data-do="history">History</button>
           </div>
+        </div>
         </div>
       </section>`;
     },
@@ -269,7 +279,7 @@
       el.style.fontSize = '';
       let size = parseFloat(getComputedStyle(el).fontSize);
       while (el.scrollWidth > el.clientWidth && size > 14) {
-        size -= 2;
+        size = Math.max(14, Math.floor(Math.min(size - 1, size * el.clientWidth / el.scrollWidth)));
         el.style.fontSize = size + 'px';
       }
     });
@@ -476,8 +486,23 @@
 
   // ---------- start up ----------
 
-  window.addEventListener('resize', fitText);
+  /**
+   * Keeps the layout inside the part of the screen iOS really draws. Opened from the
+   * Home Screen, an iPhone starts the page short by the height of the status bar and
+   * may only grow it to full height a moment later, so this is checked again a few times.
+   */
+  function fitScreen() {
+    const height = document.documentElement.clientHeight + 'px';
+    const { style } = document.documentElement;
+    if (style.getPropertyValue('--app-height') !== height) style.setProperty('--app-height', height);
+    fitText();
+  }
+  // Turning the device only re-flows the page: nothing is redrawn, so nothing is lost.
+  ['resize', 'orientationchange', 'pageshow'].forEach((type) => window.addEventListener(type, fitScreen));
+  document.addEventListener('visibilitychange', fitScreen);
+  [100, 400, 1000, 2000].forEach((ms) => setTimeout(fitScreen, ms));
   if (document.fonts) document.fonts.load('20px Ranchers').then(fitText).catch(() => {});
+  fitScreen();
   if (bull) show('bull'); else if (game) showGame(); else show('start');
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
