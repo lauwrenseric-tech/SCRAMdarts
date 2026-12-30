@@ -1,0 +1,6 @@
+{
+  "name": "scram",
+  "private": true,
+  "description": "Only used to run the tests. The app itself needs no build step.",
+  "scripts": { "test": "node --test tests/*.test.js" }
+}

@@ -12,11 +12,20 @@
   let game = store.loadGame();
   let bull = store.loadBull(); // the throw for the bull, while it is being decided
   let screen = 'start';
-  let multiplier = 1;
+  let multiplier = 1; // 2 or 3 while Double or Treble is lit, for one dart only
   let guardUntil = 0;
   let opening = true; // the dart only flies in when the app opens
   let muted = store.loadMuted();
+  let voiceOn = store.loadVoice();
+  const caller = ScramCaller.createCaller({
+    synth: window.speechSynthesis,
+    Utterance: window.SpeechSynthesisUtterance,
+    cheer: Fx.cheer,
+    hushCheer: Fx.hushCheer,
+  });
   Fx.setMuted(muted);
+  caller.setMuted(muted);
+  caller.setVoice(voiceOn);
   const setup = Object.assign({ names: ['', ''] }, store.loadSetup());
 
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
@@ -42,7 +51,7 @@
           </div>
           <button class="btn ${live ? '' : 'primary'} big">${live ? 'Start new game' : 'Start game'}</button>
         </form>
-        <div class="row"><button class="btn quiet" data-do="history">History</button>${soundButton()}</div>
+        <div class="row"><button class="btn quiet" data-do="history">History</button>${voiceButton()}${soundButton()}</div>
         </div>
       </section>`;
     },
@@ -90,7 +99,7 @@
       <section class="game ${s.role} ${s.innings === 1 ? 'chase' : ''}">
         <header>
           <button class="btn quiet" data-do="home">‹ Home</button>
-          <div><span>${s.innings === 0 ? '1st' : '2nd'} innings</span>${soundButton()}</div>
+          <div><span>${s.innings === 0 ? '1st' : '2nd'} innings</span>${voiceButton()}${soundButton()}</div>
         </header>
         <div class="scores">${[0, 1].map((i) => `
           <div class="score ${s.player === i ? 'on' : ''}">
@@ -208,6 +217,12 @@
       ${muted ? '<path d="M18 11l6 6M24 11l-6 6"/>' : '<path d="M18 10.5a5 5 0 0 1 0 7M21 7.5a9.2 9.2 0 0 1 0 13"/>'}</svg>
     </button>`;
 
+  const voiceButton = () => `
+    <button type="button" class="sound voice" data-do="voice" aria-label="Score caller" aria-pressed="${voiceOn}">
+      <svg viewBox="0 0 28 28"><rect class="body" x="10.5" y="4" width="7" height="12.5" rx="3.5"/><path d="M6.5 13.5a7.5 7.5 0 0 0 15 0M14 21v3.5"/>
+      ${voiceOn ? '' : '<path class="gap" d="M5 4.5l18 19"/><path d="M5 4.5l18 19"/>'}</svg><span>Caller ${voiceOn ? 'on' : 'off'}</span>
+    </button>`;
+
   function turnStrip(s) {
     // Until the first dart of a turn lands, keep the turn just finished on show.
     const previous = s.turn.darts.length === 0 && s.lastTurn && s.lastTurn.innings === s.innings;
@@ -227,16 +242,18 @@
 
   function batterPad() {
     const prefix = ['', '', 'D', 'T'][multiplier];
-    const names = ['', '', 'Double ', 'Treble '];
+    const name = ['', '', 'Double ', 'Treble '][multiplier];
+    const face = (n) => `${prefix ? `<small>${prefix}</small>` : ''}${n}`;
+    const treble = multiplier === 3; // the board has no treble 25 or treble Bull
     return `
       <div class="pad m${multiplier}">
-        <div class="toggle">${['Single', 'Double', 'Treble'].map((label, i) =>
-          `<button data-do="multiplier" data-v="${i + 1}" aria-pressed="${multiplier === i + 1}">${label}</button>`).join('')}</div>
+        <div class="beds">${[[2, 'Double'], [3, 'Treble']].map(([m, label]) =>
+          `<button data-do="multiplier" data-v="${m}" aria-pressed="${multiplier === m}">${label}</button>`).join('')}</div>
         <div class="keys">
           ${Array.from({ length: 20 }, (_, i) => i + 1).map((n) =>
-            `<button class="key ${(n + Math.floor((n - 1) / 5)) % 2 ? 'a' : 'b'}" data-do="score" data-v="${n}" aria-label="${names[multiplier]}${n}">${prefix ? `<small>${prefix}</small>` : ''}${n}</button>`).join('')}
-          <button class="key outer" data-do="score" data-v="25">25</button>
-          <button class="key bull" data-do="score" data-v="50">Bull</button>
+            `<button class="key ${(n + Math.floor((n - 1) / 5)) % 2 ? 'a' : 'b'}" data-do="score" data-v="${n}" aria-label="${name}${n}">${face(n)}</button>`).join('')}
+          <button class="key outer" data-do="score" data-v="25" ${treble ? 'disabled' : `aria-label="${name}25"`}>${treble ? 25 : face(25)}</button>
+          <button class="key bull" data-do="score" data-v="50" ${treble ? 'disabled' : ''}>Bull</button>
           <button class="key none" data-do="score" data-v="0">Miss</button>
           ${undoKey()}
         </div>
@@ -310,6 +327,7 @@
 
   // Any earlier game is kept until here, so backing out of the bull throw loses nothing.
   function startMatch() {
+    caller.unlock(true);
     multiplier = 1;
     const id = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     save(R.startMatch(bull, { id }));
@@ -330,6 +348,8 @@
     say(last.darts[last.darts.length - 1].label + (after.role !== before.role && after.role ? `. ${game.players[after.player]} to throw.` : ''));
     showGame();
     celebrate(before, after, last);
+    const total = ScramCaller.totalToCall(before, after);
+    if (total !== null) caller.call(total);
   }
 
   /** Light and sound for the dart just thrown. The game has already moved on by now. */
@@ -359,6 +379,7 @@
   }
 
   function undo() {
+    caller.stop();
     if (R.getState(game).phase === 'finished') store.remove(game.id);
     const before = R.getState(game).role;
     save(R.undo(game));
@@ -383,16 +404,14 @@
       if (game && R.getState(game).phase === 'finished') showGame(); else show('start');
     },
     resume: showGame,
-    home() { show('start'); },
+    home() { caller.stop(); multiplier = 1; show('start'); },
     history() { show('history'); },
     back() { if (game && R.getState(game).phase === 'finished') showGame(); else show('start'); },
-    multiplier(v) { multiplier = Number(v); render(); },
+    /** Tapping the lit one puts it out; tapping the other swaps to it. */
+    multiplier(v) { multiplier = multiplier === Number(v) ? 1 : Number(v); render(); },
     score(v) {
-      const n = Number(v);
-      if (n === 0) throwDart({ n: 0, m: 0 });
-      else if (n === 25) throwDart({ n: 25, m: 1 });
-      else if (n === 50) throwDart({ n: 25, m: 2 });
-      else throwDart({ n, m: multiplier });
+      const dart = R.batterDart(Number(v), multiplier);
+      if (dart) throwDart(dart);
     },
     bowl(v) { throwDart({ hit: v === '1' }); },
     undo,
@@ -400,8 +419,16 @@
       muted = !muted;
       store.saveMuted(muted);
       Fx.setMuted(muted);
+      caller.setMuted(muted);
       render();
       Fx.sound('hit');
+    },
+    voice() {
+      voiceOn = !voiceOn;
+      store.saveVoice(voiceOn);
+      caller.setVoice(voiceOn);
+      render();
+      say('Score caller ' + (voiceOn ? 'on' : 'off'));
     },
     second() { save(R.startSecondInnings(game)); showGame(); },
     rematch() { throwForBull(game.players); },
@@ -444,6 +471,7 @@
     const button = e.target.closest('[data-do]');
     if (!button || button.disabled || Date.now() < guardUntil) return;
     actions[button.dataset.do](button.dataset.v);
+    caller.unlock(); // for a game carried on after reopening the app, or sound turned back on
   });
   document.addEventListener('touchstart', () => {}, { passive: true }); // lets iOS show pressed buttons
 
@@ -483,6 +511,7 @@
     if (wakeLock && !wanted()) { wakeLock.release(); wakeLock = null; }
   }
   document.addEventListener('visibilitychange', updateWakeLock);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) caller.stop(); });
 
   // ---------- start up ----------
 

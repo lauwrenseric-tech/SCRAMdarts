@@ -15,6 +15,7 @@
 
   let ctx = null;
   let out = null;
+  let crowdOut = null; // the caller's crowd, kept apart so tapping on does not cut it short
   let muted = false;
 
   /** iPhones only allow sound after a tap, so this runs on every tap. */
@@ -28,6 +29,7 @@
         if (navigator.audioSession) navigator.audioSession.type = 'ambient';
         ctx = new Context();
         openOutput();
+        openCrowd();
       }
       if (ctx.state !== 'running') ctx.resume().catch(() => {});
     } catch (e) { ctx = null; }
@@ -39,7 +41,21 @@
     out.connect(ctx.destination);
   }
 
-  /** Cuts off anything still playing. */
+  function openCrowd() {
+    crowdOut = ctx.createGain();
+    crowdOut.gain.value = 0.55;
+    // Holds the loudest roars back from crackling.
+    crowdOut.connect(ctx.createDynamicsCompressor()).connect(ctx.destination);
+  }
+
+  /** Cuts off the crowd that goes with a score. */
+  function hushCheer() {
+    if (!ctx) return;
+    crowdOut.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
+    openCrowd();
+  }
+
+  /** Cuts off anything still playing, apart from the caller's crowd. */
   function hush() {
     if (!ctx) return;
     out.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
@@ -100,6 +116,93 @@
   function crowd(length) {
     noise({ length, level: 0.32, filter: 'bandpass', freq: 850, attack: length * 0.25 });
     noise({ length, level: 0.12, filter: 'bandpass', freq: 2200, attack: length * 0.35 });
+  }
+
+  // ---------- the crowd that greets a big score ----------
+
+  // Each one starts low, under the caller, and swells to its peak as the call ends.
+  const CHEERS = {
+    small: { length: 2.2, peak: 0.9, level: 0.6, voices: 6, whistles: 0 },
+    big: { length: 3.8, peak: 1.5, level: 1, voices: 12, whistles: 2 },
+    huge: { length: 6.5, peak: 2.6, level: 1.6, voices: 20, whistles: 5 },
+  };
+  let hiss = null; // two seconds of noise, made once and looped
+
+  function swell(start, { length, peak }, level) {
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.linearRampToValueAtTime(level * 0.3, start + 0.25);
+    g.gain.linearRampToValueAtTime(level, start + peak);
+    g.gain.setValueAtTime(level, start + peak + (length - peak) * 0.25);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + length);
+    g.connect(crowdOut);
+    return g;
+  }
+  function band(freq, q) {
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.frequency.value = freq;
+    f.Q.value = q;
+    return f;
+  }
+
+  function cheer(size) {
+    if (muted) return;
+    wake();
+    if (!ctx) return;
+    try {
+      const c = CHEERS[size];
+      const start = ctx.currentTime;
+      const end = start + c.length;
+      if (!hiss) {
+        hiss = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+        const data = hiss.getChannelData(0);
+        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      }
+      // The body of the room: breathy noise shaped like an open "aah".
+      for (const [freq, q, level] of [[620, 1.1, 0.75], [1150, 1.4, 0.6], [2600, 1.2, 0.22]]) {
+        const src = ctx.createBufferSource();
+        src.buffer = hiss;
+        src.loop = true;
+        src.connect(band(freq, q)).connect(swell(start, c, c.level * level));
+        src.start(start, Math.random() * 1.5);
+        src.stop(end);
+      }
+      // Single voices on top, each sliding up into the cheer and falling away.
+      const throats = swell(start, c, c.level * 0.5 / Math.sqrt(c.voices));
+      const mouths = [[700, 3], [1200, 4]].map(([freq, q]) => {
+        const f = band(freq, q);
+        f.connect(throats);
+        return f;
+      });
+      for (let i = 0; i < c.voices; i++) {
+        const osc = ctx.createOscillator();
+        const pitch = 130 + Math.random() * 250;
+        const late = start + Math.random() * c.peak * 0.7;
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(pitch * 0.8, late);
+        osc.frequency.linearRampToValueAtTime(pitch * (1.15 + Math.random() * 0.25), start + c.peak);
+        osc.frequency.linearRampToValueAtTime(pitch * 0.85, end);
+        mouths.forEach((m) => osc.connect(m));
+        osc.start(late);
+        osc.stop(end);
+      }
+      for (let i = 0; i < c.whistles; i++) {
+        const at = start + c.peak * 0.8 + Math.random() * (c.length - c.peak) * 0.5;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        const note = 1900 + Math.random() * 500;
+        osc.frequency.setValueAtTime(note, at);
+        osc.frequency.linearRampToValueAtTime(note * 1.35, at + 0.18);
+        osc.frequency.linearRampToValueAtTime(note * 0.9, at + 0.5);
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.linearRampToValueAtTime(c.level * 0.05, at + 0.05);
+        g.gain.linearRampToValueAtTime(0.0001, at + 0.5);
+        osc.connect(g).connect(crowdOut);
+        osc.start(at);
+        osc.stop(at + 0.5);
+      }
+    } catch (e) { /* a missing cheer must never stop play */ }
   }
 
   const sounds = {
@@ -241,7 +344,7 @@
   document.addEventListener('keydown', skip);
 
   root.ScramFx = {
-    sound, countUp, flash, oneEighty, win, skip,
+    sound, countUp, flash, oneEighty, win, skip, cheer, hushCheer,
     setMuted(value) { muted = value; if (muted) hush(); else wake(); },
   };
 })(globalThis);

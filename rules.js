@@ -71,6 +71,16 @@
     return ['', '', 'D', 'T'][dart.m] + dart.n;
   }
 
+  /**
+   * The dart for a number button (1-20, 25, 50 for the Bull, 0 for a miss) with Single (1),
+   * Double (2) or Treble (3) chosen. Null if the board has no such bed.
+   */
+  function batterDart(value, multiplier) {
+    if (value === 0) return { n: 0, m: 0 };
+    const dart = value === 50 ? { n: 25, m: multiplier === 3 ? 3 : 2 } : { n: value, m: multiplier };
+    return isValidDart('batter', dart) ? dart : null;
+  }
+
   const batterOf = (game, innings) => (innings === 0 ? game.firstBatter : 1 - game.firstBatter);
 
   /** Works out the full position from the darts thrown so far. */
@@ -188,6 +198,6 @@
   root.ScramRules = {
     DARTS_PER_TURN, LAST_TARGET,
     createBullOff, chooseClosest, tooClose, clearClosest, startMatch,
-    createGame, getState, throwDart, startSecondInnings, undo, dartLabel,
+    createGame, getState, throwDart, startSecondInnings, undo, dartLabel, batterDart,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

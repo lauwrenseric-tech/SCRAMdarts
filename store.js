@@ -5,7 +5,7 @@
 (function (root) {
   'use strict';
 
-  const KEYS = { game: 'scram.game', bull: 'scram.bull', history: 'scram.history', setup: 'scram.setup', muted: 'scram.muted' };
+  const KEYS = { game: 'scram.game', bull: 'scram.bull', history: 'scram.history', setup: 'scram.setup', muted: 'scram.muted', voice: 'scram.voice' };
 
   function createStore(backend) {
     function read(key, fallback) {
@@ -37,6 +37,10 @@
 
       loadMuted: () => read(KEYS.muted, false) === true,
       saveMuted: (muted) => write(KEYS.muted, muted),
+
+      /** The score caller's voice is on until it is turned off. */
+      loadVoice: () => read(KEYS.voice, true) !== false,
+      saveVoice: (on) => write(KEYS.voice, on),
 
       /** The saved game, or null if there is none or it cannot be replayed. */
       loadGame() {
