@@ -1,5 +1,5 @@
 /*
- * Scram showmanship: sounds made in code, flashes, the 180 and the confetti.
+ * Scram showmanship: sounds, the recorded caller and crowd, flashes, the 180 and the confetti.
  * Nothing here touches the game. Only the 180 covers the buttons, and a tap clears it.
  */
 (function (root) {
@@ -17,7 +17,7 @@
 
   let ctx = null;
   let out = null;
-  let crowdOut = null; // the caller's crowd, kept apart so tapping on does not cut it short
+  let master = null; // everything goes through here, held just short of clipping
   let muted = false;
   let healthy = false; // the audio clock has been seen moving since the last interruption
   let stuck = false; // it was given the chance to start, and did not: use recorded clips
@@ -36,6 +36,7 @@
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { failed('Audio mode', e); }
     if (ctx && healthy && ctx.state === 'running') return;
     playSilence();
+    primeSpeaker();
     try {
       // After an interruption iOS can leave the old audio silent for good, so start afresh.
       if (ctx && (stuck || !healthy) && !checking) {
@@ -52,8 +53,8 @@
           healthy = false;
           if (!document.hidden) mine.resume().catch(() => {});
         };
+        master = limiter(ctx);
         openOutput();
-        openCrowd();
         // Playing something, however silent, is what unlocks older iPhones.
         const blank = mine.createBufferSource();
         blank.buffer = mine.createBuffer(1, 1, mine.sampleRate);
@@ -79,6 +80,7 @@
       if (stuck) {
         failed('Audio did not start', mine.state === 'running' ? 'clock stopped' : mine.state);
         recordClips();
+        if (current && current.again) current.again(); // that call was never heard
       } else problem = '';
     }, CHECK_MS);
   }
@@ -96,7 +98,7 @@
   // ---------- recorded clips, for when live audio will not start ----------
 
   const clips = {}; // name to address, or null while being made
-  const playing = { main: new Set(), crowd: new Set() };
+  const playing = new Set();
   const clipName = (name, value) => (value === undefined ? name : name + value);
 
   function wav(samples, rate) {
@@ -127,42 +129,36 @@
   async function record(key, length, build) {
     if (key in clips) return;
     clips[key] = null;
-    const live = [ctx, out, crowdOut];
+    const live = [ctx, out, master];
     try {
       const Offline = root.OfflineAudioContext || root.webkitOfflineAudioContext;
       const tape = new Offline(1, Math.ceil(length * 44100), 44100);
       let made;
       try {
         ctx = tape;
+        master = limiter(ctx);
         openOutput();
-        openCrowd();
         build();
         made = tape.startRendering();
-      } finally { [ctx, out, crowdOut] = live; }
+      } finally { [ctx, out, master] = live; }
       clips[key] = wav((await made).getChannelData(0), 44100);
     } catch (e) { delete clips[key]; failed('Clip', e); }
   }
 
   async function recordClips() {
-    for (const size in CHEERS) await record(size, CHEERS[size].length, () => cheerGraph(size));
     await record('hit', 0.3, () => sounds.hit());
     await record('big', 0.5, () => sounds.big());
     for (let n = 1; n <= 10; n++) await record('number' + n, 0.4, () => sounds.number(n));
-    await record('oneEighty', 2.4, () => sounds.oneEighty());
-    await record('win', 3.4, () => sounds.win());
+    await record('win', 2.4, () => sounds.win());
   }
 
-  function playClip(key, group) {
+  function playClip(key) {
     if (!clips[key]) return;
     const el = new Audio(clips[key]);
-    playing[group].add(el);
-    el.onended = () => playing[group].delete(el);
+    playing.add(el);
+    el.onended = () => playing.delete(el);
     const started = el.play();
     if (started) started.catch((e) => { if (e.name !== 'AbortError') failed('Clip', e); });
-  }
-  function stopClips(group) {
-    playing[group].forEach((el) => el.pause());
-    playing[group].clear();
   }
 
   /** What the Test sound button reports. */
@@ -171,37 +167,192 @@
     try { mode = navigator.audioSession ? navigator.audioSession.type : 'no mode setting'; } catch (e) { /* unknown */ }
     const state = muted ? 'muted' : !ctx ? 'waiting for a tap' : stuck ? 'stuck, using clips'
       : healthy && ctx.state === 'running' ? 'running' : ctx.state === 'running' ? 'starting' : ctx.state;
-    return { state, mode, clock: ctx ? ctx.currentTime : 0, problem };
+    return { state, mode, clock: ctx ? ctx.currentTime : 0, problem, call: callState };
   }
 
+  /** The way out for every sound: a limiter that holds the total just short of clipping. */
+  function limiter(audio) {
+    const c = audio.createDynamicsCompressor();
+    c.threshold.value = -3;
+    c.knee.value = 0;
+    c.ratio.value = 20;
+    c.attack.value = 0.002;
+    c.release.value = 0.15;
+    const trim = audio.createGain(); // takes back the lift that browsers add to a compressor
+    trim.gain.value = 0.8;
+    c.connect(trim).connect(audio.destination);
+    return c;
+  }
   function openOutput() {
     out = ctx.createGain();
     out.gain.value = 0.55;
-    out.connect(ctx.destination);
+    out.connect(master);
   }
 
-  function openCrowd() {
-    crowdOut = ctx.createGain();
-    crowdOut.gain.value = 0.55;
-    // Holds the loudest roars back from crackling.
-    crowdOut.connect(ctx.createDynamicsCompressor()).connect(ctx.destination);
-  }
-
-  /** Cuts off the crowd that goes with a score. */
-  function hushCheer() {
-    stopClips('crowd');
-    if (!ctx) return;
-    crowdOut.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
-    openCrowd();
-  }
-
-  /** Cuts off anything still playing, apart from the caller's crowd. */
+  /** Cuts off anything still playing, apart from the caller and crowd. */
   function hush() {
-    stopClips('main');
+    playing.forEach((el) => el.pause());
+    playing.clear();
     if (!ctx) return;
     out.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
     openOutput();
   }
+
+  // ---------- the recorded caller and crowd ----------
+
+  // All the recordings are in one file; ScramCalls (calls.js) says where each one starts.
+  const CALL_AFTER = 0.3; // lets the sound of the dart itself finish first
+  const DUCKED = 0.16; // the crowd while the caller is still speaking
+  // How long before the end of the call each crowd starts to rise, and how loud it gets.
+  const CROWDS = {
+    short: { lead: 0.35, level: 0.5 },
+    cheer: { lead: 0.6, level: 0.65 },
+    roar: { lead: 0.9, level: 0.7 },
+    huge: { lead: 1.3, level: 0.8 },
+  };
+  let pack = null;
+  let callNo = 0; // goes up with every call and stop, so a late one knows it is out of date
+  let current = null; // what is playing now: { stop }
+  let callState = 'not used yet';
+  let speaker = null; // plays the calls when live audio is stuck
+  const crowds = {}; // decoded once and kept
+
+  function loadPack() {
+    if (!pack) {
+      pack = fetch('calls.bin').then((r) => {
+        if (!r.ok) throw new Error('calls.bin ' + r.status);
+        return r.arrayBuffer();
+      }).then((data) => {
+        if (data.byteLength !== ScramCalls.bytes) throw new Error('calls.bin is not whole');
+        return data;
+      });
+      pack.catch((e) => { pack = null; failed('Caller', e); }); // tried again at the next call
+    }
+    return pack;
+  }
+
+  async function decode([start, length]) {
+    const data = (await loadPack()).slice(start, start + length);
+    const Offline = root.OfflineAudioContext || root.webkitOfflineAudioContext;
+    const reader = new Offline(1, 1, 44100);
+    return new Promise((done, fail) => {
+      const p = reader.decodeAudioData(data, done, fail);
+      if (p && p.catch) p.catch(fail);
+    });
+  }
+  function crowdSound(name) {
+    if (!crowds[name]) {
+      crowds[name] = decode(ScramCalls.crowd[name]);
+      crowds[name].catch(() => { delete crowds[name]; });
+    }
+    return crowds[name];
+  }
+
+  /** Lays the call and its crowd out in time. Used live, and to record both when audio is stuck. */
+  function lay(audio, to, start, voice, spoken, crowd, name) {
+    const bus = audio.createGain();
+    bus.gain.value = 0.9;
+    bus.connect(to);
+    const parts = [];
+    const add = (buffer, at, node) => {
+      const src = audio.createBufferSource();
+      src.buffer = buffer;
+      src.connect(node);
+      src.start(at);
+      parts.push(src);
+      return at + buffer.duration;
+    };
+    let end = voice ? add(voice, start, bus) : start;
+    if (crowd) {
+      const { lead, level } = CROWDS[name];
+      const over = start + (voice ? spoken : 0);
+      const at = voice ? Math.max(start, over - lead) : start;
+      const g = audio.createGain();
+      g.gain.setValueAtTime(0, at);
+      if (voice) {
+        g.gain.linearRampToValueAtTime(DUCKED, at + Math.min(0.25, lead / 2));
+        g.gain.setValueAtTime(DUCKED, over - 0.1);
+        g.gain.linearRampToValueAtTime(level, over + 0.55);
+      } else {
+        g.gain.linearRampToValueAtTime(level, at + 0.3);
+      }
+      g.connect(bus);
+      end = Math.max(end, add(crowd, at, g));
+    }
+    return { bus, parts, end };
+  }
+
+  /** Fades out the caller and crowd at once. */
+  function stopCall() {
+    callNo += 1;
+    if (current) current.stop();
+    current = null;
+  }
+
+  /**
+   * Calls a total (or null for none) with a crowd (or null for none). Any earlier call stops
+   * first, so there is only ever one. Returns at once: the game never waits for it.
+   */
+  async function call(total, crowdName) {
+    stopCall();
+    if (muted) return;
+    const mine = callNo;
+    const label = [total === null ? '' : String(total), crowdName || ''].filter(Boolean).join(' + ');
+    const asked = performance.now();
+    callState = label + ' loading';
+    try {
+      const entry = total === null ? null : ScramCalls.voice[total];
+      const [voice, crowd] = await Promise.all([
+        entry ? decode(entry) : null,
+        crowdName ? crowdSound(crowdName) : null,
+      ]);
+      if (mine !== callNo || muted) return;
+      const wait = Math.max(0.02, CALL_AFTER - (performance.now() - asked) / 1000);
+      const ended = () => { if (mine === callNo) { current = null; callState = label + ' played'; } };
+      if (stuck || !ctx) {
+        const Offline = root.OfflineAudioContext || root.webkitOfflineAudioContext;
+        const seconds = wait + (voice ? voice.duration : 0) + (crowd ? crowd.duration : 0);
+        const tape = new Offline(1, Math.ceil(seconds * 32000), 32000);
+        lay(tape, limiter(tape), wait, voice, entry && entry[2], crowd, crowdName);
+        const url = wav((await tape.startRendering()).getChannelData(0), 32000);
+        if (mine !== callNo || muted) { URL.revokeObjectURL(url); return; }
+        const el = speaker || (speaker = new Audio());
+        el.src = url;
+        el.onended = ended;
+        current = { stop() { el.pause(); URL.revokeObjectURL(url); } };
+        await el.play();
+      } else {
+        const audio = ctx;
+        const set = lay(audio, master, audio.currentTime + wait, voice, entry && entry[2], crowd, crowdName);
+        let left = set.parts.length;
+        set.parts.forEach((src) => { src.onended = () => { left -= 1; if (!left) ended(); }; });
+        current = {
+          again() { call(total, crowdName); },
+          stop() {
+            const now = audio.currentTime;
+            set.bus.gain.setTargetAtTime(0, now, 0.035);
+            set.parts.forEach((src) => { try { src.stop(now + 0.3); } catch (e) { /* already over */ } });
+          },
+        };
+      }
+      callState = label + ' playing';
+    } catch (e) {
+      if (mine === callNo) { callState = label + ' failed'; failed('Caller', e); /* but never stop play */ }
+    }
+  }
+
+  /** An audio player that has once been started by a tap may be started again without one. */
+  function primeSpeaker() {
+    if (speaker || !silence) return;
+    speaker = new Audio(silence.src);
+    const started = speaker.play();
+    if (started) started.catch(() => {});
+  }
+
+  // Have the recordings to hand before they are needed.
+  root.addEventListener('load', () => {
+    loadPack().then(() => Promise.all(Object.keys(CROWDS).map(crowdSound))).catch(() => {});
+  });
 
   function envelope(at, length, level, attack) {
     const g = ctx.createGain();
@@ -254,99 +405,6 @@
       tone({ at, from: freq * 1.005, length, level: 0.14, type: 'sawtooth', soften: 1500 });
     }
   }
-  function crowd(length) {
-    noise({ length, level: 0.32, filter: 'bandpass', freq: 850, attack: length * 0.25 });
-    noise({ length, level: 0.12, filter: 'bandpass', freq: 2200, attack: length * 0.35 });
-  }
-
-  // ---------- the crowd that greets a big score ----------
-
-  // Each one starts low, under the caller, and swells to its peak as the call ends.
-  const CHEERS = {
-    small: { length: 2.2, peak: 0.9, level: 0.6, voices: 6, whistles: 0 },
-    big: { length: 3.8, peak: 1.5, level: 1, voices: 12, whistles: 2 },
-    huge: { length: 6.5, peak: 2.6, level: 1.6, voices: 20, whistles: 5 },
-  };
-  let hiss = null; // two seconds of noise, made once and looped
-
-  function swell(start, { length, peak }, level) {
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, start);
-    g.gain.linearRampToValueAtTime(level * 0.3, start + 0.25);
-    g.gain.linearRampToValueAtTime(level, start + peak);
-    g.gain.setValueAtTime(level, start + peak + (length - peak) * 0.25);
-    g.gain.exponentialRampToValueAtTime(0.0001, start + length);
-    g.connect(crowdOut);
-    return g;
-  }
-  function band(freq, q) {
-    const f = ctx.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.value = freq;
-    f.Q.value = q;
-    return f;
-  }
-
-  function cheer(size) {
-    if (muted) return;
-    if (stuck) { playClip(size, 'crowd'); return; }
-    if (!ctx) return;
-    try { cheerGraph(size); } catch (e) { failed('Cheer', e); /* but never stop play */ }
-  }
-
-  function cheerGraph(size) {
-    const c = CHEERS[size];
-    const start = ctx.currentTime;
-    const end = start + c.length;
-    if (!hiss) {
-      hiss = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-      const data = hiss.getChannelData(0);
-      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-    }
-    // The body of the room: breathy noise shaped like an open "aah".
-    for (const [freq, q, level] of [[620, 1.1, 0.75], [1150, 1.4, 0.6], [2600, 1.2, 0.22]]) {
-      const src = ctx.createBufferSource();
-      src.buffer = hiss;
-      src.loop = true;
-      src.connect(band(freq, q)).connect(swell(start, c, c.level * level));
-      src.start(start, Math.random() * 1.5);
-      src.stop(end);
-    }
-    // Single voices on top, each sliding up into the cheer and falling away.
-    const throats = swell(start, c, c.level * 0.5 / Math.sqrt(c.voices));
-    const mouths = [[700, 3], [1200, 4]].map(([freq, q]) => {
-      const f = band(freq, q);
-      f.connect(throats);
-      return f;
-    });
-    for (let i = 0; i < c.voices; i++) {
-      const osc = ctx.createOscillator();
-      const pitch = 130 + Math.random() * 250;
-      const late = start + Math.random() * c.peak * 0.7;
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(pitch * 0.8, late);
-      osc.frequency.linearRampToValueAtTime(pitch * (1.15 + Math.random() * 0.25), start + c.peak);
-      osc.frequency.linearRampToValueAtTime(pitch * 0.85, end);
-      mouths.forEach((m) => osc.connect(m));
-      osc.start(late);
-      osc.stop(end);
-    }
-    for (let i = 0; i < c.whistles; i++) {
-      const at = start + c.peak * 0.8 + Math.random() * (c.length - c.peak) * 0.5;
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      const note = 1900 + Math.random() * 500;
-      osc.frequency.setValueAtTime(note, at);
-      osc.frequency.linearRampToValueAtTime(note * 1.35, at + 0.18);
-      osc.frequency.linearRampToValueAtTime(note * 0.9, at + 0.5);
-      g.gain.setValueAtTime(0.0001, at);
-      g.gain.linearRampToValueAtTime(c.level * 0.05, at + 0.05);
-      g.gain.linearRampToValueAtTime(0.0001, at + 0.5);
-      osc.connect(g).connect(crowdOut);
-      osc.start(at);
-      osc.stop(at + 0.5);
-    }
-  }
 
   const sounds = {
     hit: thud,
@@ -361,14 +419,8 @@
       thud();
       tone({ at: 0.03, from: 330 * Math.pow(2, n / 10), length: 0.2, level: 0.26, type: 'triangle' });
     },
-    oneEighty() {
-      thud();
-      crowd(2.2);
-      fanfare([[0.08, 392, 0.16], [0.24, 523, 0.16], [0.4, 659, 0.16], [0.56, 784, 0.8], [0.56, 523, 0.8]]);
-    },
     win() {
       thud();
-      crowd(3.2);
       fanfare([[0.08, 523, 0.18], [0.27, 523, 0.1], [0.38, 523, 0.1], [0.5, 659, 0.24], [0.75, 587, 0.2],
         [0.96, 784, 1.3], [0.96, 659, 1.3], [0.96, 523, 1.3]]);
     },
@@ -376,7 +428,7 @@
 
   function sound(name, value) {
     if (muted) return;
-    if (stuck) { playClip(clipName(name, value), 'main'); return; }
+    if (stuck) { playClip(clipName(name, value)); return; }
     if (!ctx) return;
     try { sounds[name](value); } catch (e) { failed('Sound', e); /* but never stop play */ }
   }
@@ -416,7 +468,7 @@
     function end(early) {
       clearTimeout(timer);
       endShow = null;
-      finish();
+      finish(early);
       if (early) hush();
     }
     endShow = () => end(true);
@@ -427,14 +479,19 @@
     begin(BIG_MS, () => { el.hidden = true; });
     el.querySelector('.name').textContent = name;
     el.hidden = false;
-    sound('oneEighty');
+    sound('hit');
   }
 
   function win() {
     const canvas = document.getElementById('confetti');
     let running = true;
-    begin(CONFETTI_MS, () => { running = false; canvas.hidden = true; });
+    begin(CONFETTI_MS, (early) => {
+      running = false;
+      canvas.hidden = true;
+      if (early) stopCall();
+    });
     sound('win');
+    call(null, 'roar');
     if (calm()) return;
     canvas.hidden = false;
     const scale = Math.min(2, root.devicePixelRatio || 1);
@@ -488,11 +545,11 @@
   document.addEventListener('keydown', skip);
 
   root.ScramFx = {
-    sound, countUp, flash, oneEighty, win, skip, cheer, hushCheer, playSilence, status,
+    sound, countUp, flash, oneEighty, win, skip, call, stopCall, status,
     setMuted(value) {
       const was = muted;
       muted = value;
-      if (muted) { hush(); hushCheer(); } else if (was) wake();
+      if (muted) { hush(); stopCall(); } else if (was) wake();
     },
   };
 })(globalThis);

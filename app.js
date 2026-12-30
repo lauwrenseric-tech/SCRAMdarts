@@ -8,7 +8,7 @@
   const NAME_LENGTH = 14;
   // Ignore taps briefly after the buttons change under your thumb.
   const SWAP_GUARD_MS = 350;
-  const VERSION = 6; // the same number as in sw.js; shown with the sound test
+  const VERSION = 7; // the same number as in sw.js; shown with the sound test
   // Opened from an iPhone or iPad Home Screen, where iOS blurs the top of the page.
   const homeScreen = navigator.standalone === true;
   document.documentElement.classList.toggle('ios-app', homeScreen);
@@ -21,15 +21,8 @@
   let opening = true; // the dart only flies in when the app opens
   let muted = store.loadMuted();
   let voiceOn = store.loadVoice();
-  const caller = ScramCaller.createCaller({
-    synth: window.speechSynthesis,
-    Utterance: window.SpeechSynthesisUtterance,
-    cheer: Fx.cheer,
-    hushCheer: Fx.hushCheer,
-    beforeSpeech: Fx.playSilence,
-  });
+  const caller = ScramCaller.createCaller({ play: Fx.call, stop: Fx.stopCall });
   Fx.setMuted(muted);
-  caller.setMuted(muted);
   caller.setVoice(voiceOn);
   const setup = Object.assign({ names: ['', ''] }, store.loadSetup());
 
@@ -232,12 +225,10 @@
   /** Small print under Test sound, so a screenshot shows what the audio is doing. */
   function soundStatus() {
     const a = Fx.status();
-    const v = caller.status();
-    const problems = [a.problem, v.problem].filter(Boolean).join('. ');
     return [
       `Audio: ${a.state}${a.mode ? ', ' + a.mode : ''}, ${a.clock.toFixed(1)}s`,
-      `Voice: ${v.voice}, ${v.progress}, ${plural(v.found, 'voice')}`,
-      `Error: ${problems || 'none'}`,
+      `Caller: ${a.call}`,
+      `Error: ${a.problem || 'none'}`,
       `Scram v${VERSION}, ${homeScreen ? 'Home Screen' : 'browser'}${muted ? ', muted' : ''}${voiceOn ? '' : ', caller off'}`,
     ].map(esc).join('<br>');
   }
@@ -350,7 +341,6 @@
 
   // Any earlier game is kept until here, so backing out of the bull throw loses nothing.
   function startMatch() {
-    caller.unlock(true);
     multiplier = 1;
     const id = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
     save(R.startMatch(bull, { id }));
@@ -442,7 +432,6 @@
       muted = !muted;
       store.saveMuted(muted);
       Fx.setMuted(muted);
-      caller.setMuted(muted);
       render();
       Fx.sound('hit');
     },
@@ -496,8 +485,6 @@
     if (!button || button.disabled || Date.now() < guardUntil) return;
     actions[button.dataset.do](button.dataset.v);
   });
-  // The first tap after each opening, wherever it lands. A button's own call has gone first.
-  document.addEventListener('click', () => caller.unlock());
   document.addEventListener('touchstart', () => {}, { passive: true }); // lets iOS show pressed buttons
 
   function ask(text, yes) {
@@ -536,7 +523,7 @@
     if (wakeLock && !wanted()) { wakeLock.release(); wakeLock = null; }
   }
   document.addEventListener('visibilitychange', updateWakeLock);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) caller.left(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) caller.stop(); });
 
   // ---------- start up ----------
 

@@ -1,0 +1,22 @@
+Where the recordings in calls.bin come from
+===========================================
+
+CROWD
+Real crowds, both released under Creative Commons Zero (CC0 1.0, no rights reserved):
+https://creativecommons.org/publicdomain/zero/1.0/
+
+1. "CRWDReac-SOCCER_Millerntor Stadium Crowd Reaction Excited 01" by itmightgetloud
+   https://freesound.org/people/itmightgetloud/sounds/829453/
+   Used for every cheer and roar.
+2. "Crowd Cheer" by FoolBoyMedia
+   https://freesound.org/people/FoolBoyMedia/sounds/397434/
+   Mixed in behind the first for the 180.
+
+Changes: cut to length, faded, equalised and levelled. CC0 asks for no credit; it is given with thanks.
+
+CALLER
+Made with Kokoro-82M v1.0, a text-to-speech model by hexgrad, under the Apache License 2.0:
+https://huggingface.co/hexgrad/Kokoro-82M
+https://www.apache.org/licenses/LICENSE-2.0
+The voice is a blend of two of the model's own British male voices (George and Lewis).
+It is not a recording or an imitation of any real caller.

@@ -33,9 +33,9 @@ test('nothing starts before a tap, and the first tap starts it in playback mode'
   assert.equal(await a.page.evaluate(() => window.made.length), 0);
   assert.match(await status(a), /waiting for a tap/);
   await a.tap('Test sound');
-  assert.deepEqual(await a.calls(), ['One hundred', 'and eighty!']);
+  await a.called('180', 'huge');
   await shows(a, 'Audio: running, playback');
-  assert.match(await status(a), /Voice: Daniel \(en-GB\)[\s\S]*Error: none[\s\S]*Scram v\d+, browser/);
+  assert.match(await status(a), /Caller: 180 \+ huge playing[\s\S]*Error: none[\s\S]*Scram v\d+, browser/);
   assert.deepEqual(await a.page.evaluate(() => window.made.map((m) => m.inTap)), [true]);
   await a.tap('Test sound');
   assert.equal(await a.page.evaluate(() => window.made.length), 1, 'healthy audio is left alone');
@@ -64,11 +64,18 @@ test('when live audio is stuck it plays clips, and goes back once it recovers', 
   await a.tap('Test sound');
   await shows(a, 'stuck, using clips');
   assert.match(await status(a), /Error: Audio did not start: interrupted/);
-  await a.page.waitForTimeout(1500); // the clips are being made
   await a.page.evaluate(() => { window.clips.length = 0; });
   await a.tap('Test sound');
-  const played = await a.page.evaluate(() => [...new Set(window.clips)].length);
-  assert.equal(played, 2, 'the silent helper and the crowd');
+  const silence = await a.page.evaluate(() => window.clips[0]);
+  await a.page.waitForFunction((quiet) => window.clips.some((c) => c !== quiet), silence);
+  await shows(a, 'huge playing');
+  const heard = await a.page.evaluate(async () => {
+    const wav = await (await fetch(window.clips.at(-1))).arrayBuffer();
+    const buffer = await new OfflineAudioContext(1, 1, 32000).decodeAudioData(wav);
+    return { seconds: buffer.duration, peak: buffer.getChannelData(0).reduce((m, v) => Math.max(m, Math.abs(v)), 0) };
+  });
+  assert.ok(heard.seconds > 8 && heard.peak > 0.5, 'the call and its crowd, recorded as one');
+  assert.match(await status(a), /Caller: 180 \+ huge playing/);
   await a.page.evaluate(() => { window.dead = false; });
   await a.tap('Test sound');
   await shows(a, 'Audio: running');
@@ -82,4 +89,31 @@ test('mute stays silent, and turning sound on starts it in that tap', { skip }, 
   assert.match(await status(a), /muted/);
   await a.tap('Sound');
   await shows(a, 'Audio: running');
+});
+
+test('a call and its crowd never clip, and end in silence', { skip }, async (t) => {
+  const a = await open(t);
+  const peaks = await a.page.evaluate(async () => {
+    const out = {};
+    for (const [total, crowd] of [[60, null], [85, 'short'], [100, 'cheer'], [140, 'roar'], [180, 'huge']]) {
+      // The app's own player, run into a recorder in place of the loudspeaker.
+      const src = await new Promise((done) => {
+        const play = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function () { HTMLMediaElement.prototype.play = play; done(this.src); return Promise.resolve(); };
+        ScramFx.call(total, crowd);
+      });
+      const buffer = await new OfflineAudioContext(1, 1, 32000).decodeAudioData(await (await fetch(src)).arrayBuffer());
+      const d = buffer.getChannelData(0);
+      let peak = 0;
+      for (const v of d) peak = Math.max(peak, Math.abs(v));
+      let tail = 0;
+      for (const v of d.slice(-300)) tail = Math.max(tail, Math.abs(v));
+      out[total] = [peak, tail];
+    }
+    return out;
+  });
+  for (const [total, [peak, tail]] of Object.entries(peaks)) {
+    assert.ok(peak > 0.4 && peak < 0.999, `${total} peaks at ${peak}`);
+    assert.ok(tail < 0.01, `${total} ends at ${tail}`);
+  }
 });

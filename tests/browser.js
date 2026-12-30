@@ -1,9 +1,10 @@
 /*
  * Shared by the browser tests: serves the real app and opens it. Needs Playwright; the tests are
- * skipped where it is not installed. The device's speech is swapped for a recorder, so calls can be checked word for word.
+ * skipped where it is not installed. Every caller and crowd recording is named as it plays, so tests can check exactly what was heard.
  */
 'use strict';
 const { before, after } = require('node:test');
+const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -41,16 +42,35 @@ async function open(t, { size = [393, 852], saved = {}, serviceWorkers = 'block'
   if (prepare) await context.addInitScript(prepare);
   await context.addInitScript((data) => {
     if (!localStorage.length) for (const k in data) localStorage.setItem(k, JSON.stringify(data[k]));
+    // Names every recording as it is decoded, then notes each one that really starts or stops.
     window.calls = [];
-    const synth = {
-      speaking: false, pending: false, paused: false,
-      getVoices: () => [{ name: 'Daniel', lang: 'en-GB', voiceURI: 'Daniel', localService: true }],
-      addEventListener() {},
-      speak(u) { if (u.volume) { window.calls.push(u.text); synth.speaking = true; } if (u.onstart) u.onstart(); },
-      cancel() { window.calls.push('(stopped)'); synth.speaking = false; },
+    window.starts = [];
+    const names = new WeakMap();
+    const decode = OfflineAudioContext.prototype.decodeAudioData;
+    OfflineAudioContext.prototype.decodeAudioData = function (data, done, fail) {
+      const bytes = new Uint8Array(data.slice(0));
+      return decode.call(this, data, async (buffer) => {
+        const all = window.packed || (window.packed = new Uint8Array(await (await fetch('calls.bin')).arrayBuffer()));
+        const same = ([start, length]) => length === bytes.length && bytes.every((v, i) => v === all[start + i]);
+        const total = ScramCalls.voice.findIndex(same);
+        names.set(buffer, total >= 0 ? String(total) : Object.keys(ScramCalls.crowd).find((k) => same(ScramCalls.crowd[k])));
+        if (done) done(buffer);
+      }, fail);
     };
-    Object.defineProperty(window, 'speechSynthesis', { value: synth });
-    window.SpeechSynthesisUtterance = function (text) { this.text = text; };
+    const { start, stop } = AudioBufferSourceNode.prototype;
+    AudioBufferSourceNode.prototype.start = function (at, ...more) {
+      const name = names.get(this.buffer);
+      if (name) {
+        window.calls.push(name);
+        window.starts.push({ name, at, now: this.context.currentTime, length: this.buffer.duration });
+      }
+      return start.call(this, at, ...more);
+    };
+    AudioBufferSourceNode.prototype.stop = function (at) {
+      const name = names.get(this.buffer);
+      if (name) window.calls.push('(stopped ' + name + ')');
+      return stop.call(this, at);
+    };
   }, saved);
   const page = await context.newPage();
   page.errors = [];
@@ -65,6 +85,12 @@ async function open(t, { size = [393, 852], saved = {}, serviceWorkers = 'block'
     tap: (name) => page.getByRole('button', { name, exact: true }).tap(),
     wait: () => page.waitForTimeout(370), // the app ignores taps briefly after the buttons swap
     calls: () => page.evaluate(() => window.calls),
+    /** Waits for the recordings played so far to be exactly these. */
+    async called(...want) {
+      await page.waitForFunction((n) => window.calls.length >= n, want.length);
+      await page.waitForTimeout(150);
+      assert.deepEqual(await page.evaluate(() => window.calls), want);
+    },
     lit: () => page.locator('.beds [aria-pressed="true"]').allTextContents(),
     strip: () => page.locator('.strip').innerText(),
     score: (i = 0) => page.locator('.score .num').nth(i).innerText(),
