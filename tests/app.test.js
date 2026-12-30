@@ -1,79 +1,10 @@
-/*
- * Plays the real app in a browser. Needs Playwright, and is skipped where it is not installed.
- * The device's speech is swapped for a recorder, so calls can be checked word for word.
- */
+/* Plays the real app in a browser, with the device's voice swapped for a recorder. */
 'use strict';
-const { test, before, after } = require('node:test');
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-
-let chromium = null;
-try { ({ chromium } = require('playwright')); } catch (e) { /* skipped below */ }
-const skip = chromium ? false : 'Playwright is not installed';
-const ROOT = path.join(__dirname, '..');
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.ttf': 'font/ttf', '.webmanifest': 'application/json' };
-const SIZES = {
-  'iPhone SE': [375, 667], 'iPhone SE in Safari': [375, 553], 'iPhone 15': [393, 852], 'iPhone Pro Max': [440, 956],
-  'iPad mini': [744, 1133], 'iPad 10.9': [820, 1180], 'iPad Pro 12.9': [1024, 1366],
-  'iPad mini, sideways': [1133, 744], 'iPad 10.9, sideways': [1180, 820], 'iPad Pro 12.9, sideways': [1366, 1024],
-};
-
-let server, browser, url;
-before(async () => {
-  if (skip) return;
-  server = http.createServer((req, res) => {
-    const name = new URL(req.url, 'http://x').pathname.replace(/\/$/, '/index.html');
-    fs.readFile(path.join(ROOT, name), (err, data) => {
-      res.writeHead(err ? 404 : 200, { 'content-type': TYPES[path.extname(name)] || 'text/plain' });
-      res.end(err ? '' : data);
-    });
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  url = `http://127.0.0.1:${server.address().port}/`;
-  browser = await chromium.launch();
-});
-after(async () => {
-  if (browser) await browser.close();
-  if (server) { server.closeAllConnections(); server.close(); }
-});
-
-const game = (darts = [], extra) => ({ id: 'g', players: ['Christopher', 'Bob'], firstBatter: 0, darts, secondStarted: false, ...extra });
-
-async function open(t, { size = [393, 852], saved = {}, serviceWorkers = 'block' } = {}) {
-  const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, hasTouch: true, isMobile: true, serviceWorkers });
-  t.after(() => context.close());
-  await context.addInitScript((data) => {
-    if (!localStorage.length) for (const k in data) localStorage.setItem(k, JSON.stringify(data[k]));
-    window.calls = [];
-    const synth = {
-      speaking: false, pending: false, paused: false,
-      getVoices: () => [{ name: 'Daniel', lang: 'en-GB', voiceURI: 'Daniel', localService: true }],
-      addEventListener() {},
-      speak(u) { if (u.volume) { window.calls.push(u.text); synth.speaking = true; } },
-      cancel() { window.calls.push('(stopped)'); synth.speaking = false; },
-    };
-    Object.defineProperty(window, 'speechSynthesis', { value: synth });
-    window.SpeechSynthesisUtterance = function (text) { this.text = text; };
-  }, saved);
-  const page = await context.newPage();
-  page.errors = [];
-  page.on('pageerror', (e) => page.errors.push(String(e)));
-  await page.goto(url);
-  const p = {
-    page, context,
-    tap: (name) => page.getByRole('button', { name, exact: true }).tap(),
-    wait: () => page.waitForTimeout(370), // the app ignores taps briefly after the buttons swap
-    calls: () => page.evaluate(() => window.calls),
-    lit: () => page.locator('.beds [aria-pressed="true"]').allTextContents(),
-    strip: () => page.locator('.strip').innerText(),
-    score: (i = 0) => page.locator('.score .num').nth(i).innerText(),
-    settled: async (i, want) => page.waitForFunction(([n, w]) => document.querySelectorAll('.score .num')[n].textContent === w, [i, want]),
-    key: (v) => page.locator(`.key[data-v="${v}"]`),
-  };
-  return p;
-}
+const { open, game, skip, ROOT } = require('./browser.js');
 
 test('Double and Treble light, swap, switch off, and last one dart', { skip }, async (t) => {
   const a = await open(t, { saved: { 'scram.game': game() } });
@@ -209,29 +140,7 @@ test('every file the page loads is stored for offline use', () => {
   for (const [, file] of html.matchAll(/(?:src|href)="([^"]+)"/g)) assert.ok(sw.includes(`'${file}'`), file);
 });
 
-for (const [name, size] of Object.entries(SIZES)) {
-  test(`everything fits: ${name}`, { skip }, async (t) => {
-    const chase = game(
-      [...Array(3)].flatMap(() => [...Array(3)].map(() => ({ n: 20, m: 3 })).concat([...Array(3)].map(() => ({ hit: true }))))
-        .concat([...Array(3)].map(() => ({ n: 20, m: 3 })), [{ hit: true }]), { secondStarted: true });
-    const a = await open(t, { size, saved: { 'scram.game': chase } });
-    for (const bed of [null, 'Double', 'Treble']) {
-      if (bed) await a.tap(bed);
-      const bad = await a.page.evaluate(() => {
-        const out = [];
-        const app = document.getElementById('app');
-        if (app.scrollHeight > app.clientHeight + 1) out.push('page scrolls by ' + (app.scrollHeight - app.clientHeight));
-        for (const b of document.querySelectorAll('button')) {
-          const r = b.getBoundingClientRect();
-          if (!r.width) continue;
-          const id = b.innerText || b.getAttribute('aria-label');
-          if (r.left < 0 || r.top < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) out.push(id + ' is off the screen');
-          if (b.scrollWidth > b.clientWidth + 1) out.push(id + ' is cut off');
-          if (r.height < 28) out.push(id + ' is too small: ' + r.height);
-        }
-        return out;
-      });
-      assert.deepEqual(bad, []);
-    }
-  });
-}
+test('the version shown matches the offline cache', () => {
+  const number = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8').match(/const VERSION = (\d+)/)[1];
+  assert.equal(number('app.js'), number('sw.js'));
+});

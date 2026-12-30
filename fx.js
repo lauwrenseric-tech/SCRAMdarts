@@ -13,26 +13,165 @@
 
   // ---------- sound ----------
 
+  const CHECK_MS = 400; // how long audio gets to start before it counts as stuck
+
   let ctx = null;
   let out = null;
   let crowdOut = null; // the caller's crowd, kept apart so tapping on does not cut it short
   let muted = false;
+  let healthy = false; // the audio clock has been seen moving since the last interruption
+  let stuck = false; // it was given the chance to start, and did not: use recorded clips
+  let checking = null;
+  let problem = '';
+  const failed = (what, e) => { problem = what + ': ' + ((e && (e.message || e.name)) || e || 'unknown'); };
 
-  /** iPhones only allow sound after a tap, so this runs on every tap. */
+  /**
+   * Starts the audio, or brings it back after a call, a lock or a switch of app. iOS only
+   * allows this directly inside a finished tap, so it runs on every one, and does nothing
+   * when all is well.
+   */
   function wake() {
     if (muted) return;
+    // "playback" is heard even with the iPhone on silent; "ambient" and the default are not.
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { failed('Audio mode', e); }
+    if (ctx && healthy && ctx.state === 'running') return;
+    playSilence();
     try {
+      // After an interruption iOS can leave the old audio silent for good, so start afresh.
+      if (ctx && (stuck || !healthy) && !checking) {
+        ctx.onstatechange = null;
+        ctx.close().catch(() => {});
+        ctx = null;
+      }
       if (!ctx) {
         const Context = root.AudioContext || root.webkitAudioContext;
-        if (!Context) return;
-        // Play alongside the pub's music rather than stopping it.
-        if (navigator.audioSession) navigator.audioSession.type = 'ambient';
-        ctx = new Context();
+        if (!Context) { stuck = true; failed('Audio', 'not supported'); return; }
+        const mine = ctx = new Context();
+        mine.onstatechange = () => {
+          if (mine !== ctx || mine.state === 'running') return;
+          healthy = false;
+          if (!document.hidden) mine.resume().catch(() => {});
+        };
         openOutput();
         openCrowd();
+        // Playing something, however silent, is what unlocks older iPhones.
+        const blank = mine.createBufferSource();
+        blank.buffer = mine.createBuffer(1, 1, mine.sampleRate);
+        blank.connect(mine.destination);
+        blank.start(0);
       }
-      if (ctx.state !== 'running') ctx.resume().catch(() => {});
-    } catch (e) { ctx = null; }
+      if (ctx.state !== 'running') ctx.resume().catch((e) => failed('Audio start', e));
+      check();
+    } catch (e) { ctx = null; stuck = true; failed('Audio', e); }
+    if (stuck) recordClips();
+  }
+
+  /** Audio can claim to be running while nothing happens, so watch its clock instead. */
+  function check() {
+    if (checking || !ctx) return;
+    const mine = ctx;
+    const from = mine.currentTime;
+    checking = setTimeout(() => {
+      checking = null;
+      if (mine !== ctx || document.hidden) return;
+      healthy = mine.state === 'running' && mine.currentTime > from;
+      stuck = !healthy;
+      if (stuck) {
+        failed('Audio did not start', mine.state === 'running' ? 'clock stopped' : mine.state);
+        recordClips();
+      } else problem = '';
+    }, CHECK_MS);
+  }
+
+  /** Called as the app is left and opened again: the next tap starts the audio afresh. */
+  function reopened() {
+    healthy = false;
+    clearTimeout(checking);
+    checking = null;
+    if (!document.hidden && ctx && ctx.state !== 'running') ctx.resume().catch(() => {});
+  }
+  document.addEventListener('visibilitychange', reopened);
+  root.addEventListener('pageshow', (e) => { if (e.persisted) reopened(); });
+
+  // ---------- recorded clips, for when live audio will not start ----------
+
+  const clips = {}; // name to address, or null while being made
+  const playing = { main: new Set(), crowd: new Set() };
+  const clipName = (name, value) => (value === undefined ? name : name + value);
+
+  function wav(samples, rate) {
+    const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+    const text = (at, s) => { for (let i = 0; i < s.length; i++) view.setUint8(at + i, s.charCodeAt(i)); };
+    text(0, 'RIFF'); view.setUint32(4, 36 + samples.length * 2, true); text(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    text(36, 'data'); view.setUint32(40, samples.length * 2, true);
+    samples.forEach((v, i) => view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+    return URL.createObjectURL(new Blob([view], { type: 'audio/wav' }));
+  }
+
+  /** A moment of recorded silence: on iPhones it lets the voice be heard on silent too. */
+  let silence = null;
+  function playSilence() {
+    try {
+      if (!silence) {
+        silence = new Audio(wav(new Float32Array(4000), 8000));
+        silence.setAttribute('playsinline', '');
+      }
+      const started = silence.play();
+      if (started) started.catch(() => {});
+    } catch (e) { /* only a helper */ }
+  }
+
+  async function record(key, length, build) {
+    if (key in clips) return;
+    clips[key] = null;
+    const live = [ctx, out, crowdOut];
+    try {
+      const Offline = root.OfflineAudioContext || root.webkitOfflineAudioContext;
+      const tape = new Offline(1, Math.ceil(length * 44100), 44100);
+      let made;
+      try {
+        ctx = tape;
+        openOutput();
+        openCrowd();
+        build();
+        made = tape.startRendering();
+      } finally { [ctx, out, crowdOut] = live; }
+      clips[key] = wav((await made).getChannelData(0), 44100);
+    } catch (e) { delete clips[key]; failed('Clip', e); }
+  }
+
+  async function recordClips() {
+    for (const size in CHEERS) await record(size, CHEERS[size].length, () => cheerGraph(size));
+    await record('hit', 0.3, () => sounds.hit());
+    await record('big', 0.5, () => sounds.big());
+    for (let n = 1; n <= 10; n++) await record('number' + n, 0.4, () => sounds.number(n));
+    await record('oneEighty', 2.4, () => sounds.oneEighty());
+    await record('win', 3.4, () => sounds.win());
+  }
+
+  function playClip(key, group) {
+    if (!clips[key]) return;
+    const el = new Audio(clips[key]);
+    playing[group].add(el);
+    el.onended = () => playing[group].delete(el);
+    const started = el.play();
+    if (started) started.catch((e) => { if (e.name !== 'AbortError') failed('Clip', e); });
+  }
+  function stopClips(group) {
+    playing[group].forEach((el) => el.pause());
+    playing[group].clear();
+  }
+
+  /** What the Test sound button reports. */
+  function status() {
+    let mode = '';
+    try { mode = navigator.audioSession ? navigator.audioSession.type : 'no mode setting'; } catch (e) { /* unknown */ }
+    const state = muted ? 'muted' : !ctx ? 'waiting for a tap' : stuck ? 'stuck, using clips'
+      : healthy && ctx.state === 'running' ? 'running' : ctx.state === 'running' ? 'starting' : ctx.state;
+    return { state, mode, clock: ctx ? ctx.currentTime : 0, problem };
   }
 
   function openOutput() {
@@ -50,6 +189,7 @@
 
   /** Cuts off the crowd that goes with a score. */
   function hushCheer() {
+    stopClips('crowd');
     if (!ctx) return;
     crowdOut.gain.setTargetAtTime(0, ctx.currentTime, 0.05);
     openCrowd();
@@ -57,6 +197,7 @@
 
   /** Cuts off anything still playing, apart from the caller's crowd. */
   function hush() {
+    stopClips('main');
     if (!ctx) return;
     out.gain.setTargetAtTime(0, ctx.currentTime, 0.03);
     openOutput();
@@ -148,61 +289,63 @@
 
   function cheer(size) {
     if (muted) return;
-    wake();
+    if (stuck) { playClip(size, 'crowd'); return; }
     if (!ctx) return;
-    try {
-      const c = CHEERS[size];
-      const start = ctx.currentTime;
-      const end = start + c.length;
-      if (!hiss) {
-        hiss = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
-        const data = hiss.getChannelData(0);
-        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-      }
-      // The body of the room: breathy noise shaped like an open "aah".
-      for (const [freq, q, level] of [[620, 1.1, 0.75], [1150, 1.4, 0.6], [2600, 1.2, 0.22]]) {
-        const src = ctx.createBufferSource();
-        src.buffer = hiss;
-        src.loop = true;
-        src.connect(band(freq, q)).connect(swell(start, c, c.level * level));
-        src.start(start, Math.random() * 1.5);
-        src.stop(end);
-      }
-      // Single voices on top, each sliding up into the cheer and falling away.
-      const throats = swell(start, c, c.level * 0.5 / Math.sqrt(c.voices));
-      const mouths = [[700, 3], [1200, 4]].map(([freq, q]) => {
-        const f = band(freq, q);
-        f.connect(throats);
-        return f;
-      });
-      for (let i = 0; i < c.voices; i++) {
-        const osc = ctx.createOscillator();
-        const pitch = 130 + Math.random() * 250;
-        const late = start + Math.random() * c.peak * 0.7;
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(pitch * 0.8, late);
-        osc.frequency.linearRampToValueAtTime(pitch * (1.15 + Math.random() * 0.25), start + c.peak);
-        osc.frequency.linearRampToValueAtTime(pitch * 0.85, end);
-        mouths.forEach((m) => osc.connect(m));
-        osc.start(late);
-        osc.stop(end);
-      }
-      for (let i = 0; i < c.whistles; i++) {
-        const at = start + c.peak * 0.8 + Math.random() * (c.length - c.peak) * 0.5;
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        const note = 1900 + Math.random() * 500;
-        osc.frequency.setValueAtTime(note, at);
-        osc.frequency.linearRampToValueAtTime(note * 1.35, at + 0.18);
-        osc.frequency.linearRampToValueAtTime(note * 0.9, at + 0.5);
-        g.gain.setValueAtTime(0.0001, at);
-        g.gain.linearRampToValueAtTime(c.level * 0.05, at + 0.05);
-        g.gain.linearRampToValueAtTime(0.0001, at + 0.5);
-        osc.connect(g).connect(crowdOut);
-        osc.start(at);
-        osc.stop(at + 0.5);
-      }
-    } catch (e) { /* a missing cheer must never stop play */ }
+    try { cheerGraph(size); } catch (e) { failed('Cheer', e); /* but never stop play */ }
+  }
+
+  function cheerGraph(size) {
+    const c = CHEERS[size];
+    const start = ctx.currentTime;
+    const end = start + c.length;
+    if (!hiss) {
+      hiss = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const data = hiss.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+    // The body of the room: breathy noise shaped like an open "aah".
+    for (const [freq, q, level] of [[620, 1.1, 0.75], [1150, 1.4, 0.6], [2600, 1.2, 0.22]]) {
+      const src = ctx.createBufferSource();
+      src.buffer = hiss;
+      src.loop = true;
+      src.connect(band(freq, q)).connect(swell(start, c, c.level * level));
+      src.start(start, Math.random() * 1.5);
+      src.stop(end);
+    }
+    // Single voices on top, each sliding up into the cheer and falling away.
+    const throats = swell(start, c, c.level * 0.5 / Math.sqrt(c.voices));
+    const mouths = [[700, 3], [1200, 4]].map(([freq, q]) => {
+      const f = band(freq, q);
+      f.connect(throats);
+      return f;
+    });
+    for (let i = 0; i < c.voices; i++) {
+      const osc = ctx.createOscillator();
+      const pitch = 130 + Math.random() * 250;
+      const late = start + Math.random() * c.peak * 0.7;
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(pitch * 0.8, late);
+      osc.frequency.linearRampToValueAtTime(pitch * (1.15 + Math.random() * 0.25), start + c.peak);
+      osc.frequency.linearRampToValueAtTime(pitch * 0.85, end);
+      mouths.forEach((m) => osc.connect(m));
+      osc.start(late);
+      osc.stop(end);
+    }
+    for (let i = 0; i < c.whistles; i++) {
+      const at = start + c.peak * 0.8 + Math.random() * (c.length - c.peak) * 0.5;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      const note = 1900 + Math.random() * 500;
+      osc.frequency.setValueAtTime(note, at);
+      osc.frequency.linearRampToValueAtTime(note * 1.35, at + 0.18);
+      osc.frequency.linearRampToValueAtTime(note * 0.9, at + 0.5);
+      g.gain.setValueAtTime(0.0001, at);
+      g.gain.linearRampToValueAtTime(c.level * 0.05, at + 0.05);
+      g.gain.linearRampToValueAtTime(0.0001, at + 0.5);
+      osc.connect(g).connect(crowdOut);
+      osc.start(at);
+      osc.stop(at + 0.5);
+    }
   }
 
   const sounds = {
@@ -233,9 +376,9 @@
 
   function sound(name, value) {
     if (muted) return;
-    wake();
+    if (stuck) { playClip(clipName(name, value), 'main'); return; }
     if (!ctx) return;
-    try { sounds[name](value); } catch (e) { /* a missing sound must never stop play */ }
+    try { sounds[name](value); } catch (e) { failed('Sound', e); /* but never stop play */ }
   }
 
   // ---------- pictures ----------
@@ -337,14 +480,19 @@
   // The 180 swallows the tap that skips it. Confetti lets the tap through to the buttons.
   document.getElementById('big').addEventListener('click', skip);
   document.addEventListener('pointerdown', () => {
-    wake();
     if (document.getElementById('big').hidden) skip();
   });
-  document.addEventListener('click', wake);
+  // iOS counts a tap when the finger lifts, not when it lands. Listening early (true) has
+  // the audio ready before the button that was tapped asks for its sound.
+  for (const type of ['touchend', 'click', 'keydown']) document.addEventListener(type, wake, true);
   document.addEventListener('keydown', skip);
 
   root.ScramFx = {
-    sound, countUp, flash, oneEighty, win, skip, cheer, hushCheer,
-    setMuted(value) { muted = value; if (muted) hush(); else wake(); },
+    sound, countUp, flash, oneEighty, win, skip, cheer, hushCheer, playSilence, status,
+    setMuted(value) {
+      const was = muted;
+      muted = value;
+      if (muted) { hush(); hushCheer(); } else if (was) wake();
+    },
   };
 })(globalThis);

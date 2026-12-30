@@ -8,6 +8,10 @@
   const NAME_LENGTH = 14;
   // Ignore taps briefly after the buttons change under your thumb.
   const SWAP_GUARD_MS = 350;
+  const VERSION = 6; // the same number as in sw.js; shown with the sound test
+  // Opened from an iPhone or iPad Home Screen, where iOS blurs the top of the page.
+  const homeScreen = navigator.standalone === true;
+  document.documentElement.classList.toggle('ios-app', homeScreen);
 
   let game = store.loadGame();
   let bull = store.loadBull(); // the throw for the bull, while it is being decided
@@ -22,6 +26,7 @@
     Utterance: window.SpeechSynthesisUtterance,
     cheer: Fx.cheer,
     hushCheer: Fx.hushCheer,
+    beforeSpeech: Fx.playSilence,
   });
   Fx.setMuted(muted);
   caller.setMuted(muted);
@@ -52,6 +57,7 @@
           <button class="btn ${live ? '' : 'primary'} big">${live ? 'Start new game' : 'Start game'}</button>
         </form>
         <div class="row"><button class="btn quiet" data-do="history">History</button>${voiceButton()}${soundButton()}</div>
+        <div class="check"><button class="btn" data-do="test">Test sound</button><p id="sound-status">${soundStatus()}</p></div>
         </div>
       </section>`;
     },
@@ -222,6 +228,23 @@
       <svg viewBox="0 0 28 28"><rect class="body" x="10.5" y="4" width="7" height="12.5" rx="3.5"/><path d="M6.5 13.5a7.5 7.5 0 0 0 15 0M14 21v3.5"/>
       ${voiceOn ? '' : '<path class="gap" d="M5 4.5l18 19"/><path d="M5 4.5l18 19"/>'}</svg><span>Caller ${voiceOn ? 'on' : 'off'}</span>
     </button>`;
+
+  /** Small print under Test sound, so a screenshot shows what the audio is doing. */
+  function soundStatus() {
+    const a = Fx.status();
+    const v = caller.status();
+    const problems = [a.problem, v.problem].filter(Boolean).join('. ');
+    return [
+      `Audio: ${a.state}${a.mode ? ', ' + a.mode : ''}, ${a.clock.toFixed(1)}s`,
+      `Voice: ${v.voice}, ${v.progress}, ${plural(v.found, 'voice')}`,
+      `Error: ${problems || 'none'}`,
+      `Scram v${VERSION}, ${homeScreen ? 'Home Screen' : 'browser'}${muted ? ', muted' : ''}${voiceOn ? '' : ', caller off'}`,
+    ].map(esc).join('<br>');
+  }
+  setInterval(() => {
+    const el = document.getElementById('sound-status');
+    if (el && !document.hidden) el.innerHTML = soundStatus();
+  }, 500);
 
   function turnStrip(s) {
     // Until the first dart of a turn lands, keep the turn just finished on show.
@@ -423,6 +446,7 @@
       render();
       Fx.sound('hit');
     },
+    test() { caller.test(); },
     voice() {
       voiceOn = !voiceOn;
       store.saveVoice(voiceOn);
@@ -471,8 +495,9 @@
     const button = e.target.closest('[data-do]');
     if (!button || button.disabled || Date.now() < guardUntil) return;
     actions[button.dataset.do](button.dataset.v);
-    caller.unlock(); // for a game carried on after reopening the app, or sound turned back on
   });
+  // The first tap after each opening, wherever it lands. A button's own call has gone first.
+  document.addEventListener('click', () => caller.unlock());
   document.addEventListener('touchstart', () => {}, { passive: true }); // lets iOS show pressed buttons
 
   function ask(text, yes) {
@@ -511,7 +536,7 @@
     if (wakeLock && !wanted()) { wakeLock.release(); wakeLock = null; }
   }
   document.addEventListener('visibilitychange', updateWakeLock);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) caller.stop(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) caller.left(); });
 
   // ---------- start up ----------
 

@@ -1,0 +1,77 @@
+/*
+ * Shared by the browser tests: serves the real app and opens it. Needs Playwright; the tests are
+ * skipped where it is not installed. The device's speech is swapped for a recorder, so calls can be checked word for word.
+ */
+'use strict';
+const { before, after } = require('node:test');
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+let chromium = null;
+try { ({ chromium } = require('playwright')); } catch (e) { /* skipped below */ }
+const skip = chromium ? false : 'Playwright is not installed';
+const ROOT = path.join(__dirname, '..');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.ttf': 'font/ttf', '.webmanifest': 'application/json' };
+let server, browser, url;
+before(async () => {
+  if (skip) return;
+  server = http.createServer((req, res) => {
+    const name = new URL(req.url, 'http://x').pathname.replace(/\/$/, '/index.html');
+    fs.readFile(path.join(ROOT, name), (err, data) => {
+      res.writeHead(err ? 404 : 200, { 'content-type': TYPES[path.extname(name)] || 'text/plain' });
+      res.end(err ? '' : data);
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  url = `http://127.0.0.1:${server.address().port}/`;
+  browser = await chromium.launch();
+});
+after(async () => {
+  if (browser) await browser.close();
+  if (server) { server.closeAllConnections(); server.close(); }
+});
+
+const game = (darts = [], extra) => ({ id: 'g', players: ['Christopher', 'Bob'], firstBatter: 0, darts, secondStarted: false, ...extra });
+
+async function open(t, { size = [393, 852], saved = {}, serviceWorkers = 'block', homeScreen = false, insets, scale, prepare } = {}) {
+  const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, hasTouch: true, isMobile: true, serviceWorkers, deviceScaleFactor: scale || 1 });
+  t.after(() => context.close());
+  if (homeScreen) await context.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }));
+  if (prepare) await context.addInitScript(prepare);
+  await context.addInitScript((data) => {
+    if (!localStorage.length) for (const k in data) localStorage.setItem(k, JSON.stringify(data[k]));
+    window.calls = [];
+    const synth = {
+      speaking: false, pending: false, paused: false,
+      getVoices: () => [{ name: 'Daniel', lang: 'en-GB', voiceURI: 'Daniel', localService: true }],
+      addEventListener() {},
+      speak(u) { if (u.volume) { window.calls.push(u.text); synth.speaking = true; } if (u.onstart) u.onstart(); },
+      cancel() { window.calls.push('(stopped)'); synth.speaking = false; },
+    };
+    Object.defineProperty(window, 'speechSynthesis', { value: synth });
+    window.SpeechSynthesisUtterance = function (text) { this.text = text; };
+  }, saved);
+  const page = await context.newPage();
+  page.errors = [];
+  page.on('pageerror', (e) => page.errors.push(String(e)));
+  if (insets) {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: insets[0], topMax: insets[0], bottom: insets[1], bottomMax: insets[1] } });
+  }
+  await page.goto(url);
+  const p = {
+    page, context,
+    tap: (name) => page.getByRole('button', { name, exact: true }).tap(),
+    wait: () => page.waitForTimeout(370), // the app ignores taps briefly after the buttons swap
+    calls: () => page.evaluate(() => window.calls),
+    lit: () => page.locator('.beds [aria-pressed="true"]').allTextContents(),
+    strip: () => page.locator('.strip').innerText(),
+    score: (i = 0) => page.locator('.score .num').nth(i).innerText(),
+    settled: async (i, want) => page.waitForFunction(([n, w]) => document.querySelectorAll('.score .num')[n].textContent === w, [i, want]),
+    key: (v) => page.locator(`.key[data-v="${v}"]`),
+  };
+  return p;
+}
+
+module.exports = { open, game, skip, ROOT };

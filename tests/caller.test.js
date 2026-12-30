@@ -8,12 +8,12 @@ const C = globalThis.ScramCaller;
 
 const V = (name, lang, extra) => ({ name, lang, voiceURI: name, localService: true, ...extra });
 
-function setup({ voices = [V('Daniel', 'en-GB')] } = {}) {
+function setup({ voices = [V('Daniel', 'en-GB')], starts = () => true } = {}) {
   const log = [];
   const synth = {
     speaking: false, pending: false, paused: false,
     getVoices: () => voices,
-    speak(u) { log.push(u); synth.speaking = true; },
+    speak(u) { log.push(u); synth.speaking = true; if (u.onstart && starts(log.length)) u.onstart(); },
     cancel() { log.push('cancel'); synth.speaking = false; },
   };
   const crowd = [];
@@ -21,7 +21,7 @@ function setup({ voices = [V('Daniel', 'en-GB')] } = {}) {
     synth, Utterance: function (text) { this.text = text; },
     cheer: (size) => crowd.push(size), hushCheer: () => crowd.push('hush'),
   });
-  return { caller, synth, log, crowd, spoken: () => log.filter((u) => u.text).map((u) => u.text) };
+  return { caller, synth, log, crowd, spoken: () => log.filter((u) => u.text && u.volume).map((u) => u.text) };
 }
 const cheers = (crowd) => crowd.filter((c) => c !== 'hush');
 
@@ -101,7 +101,7 @@ test('stopping silences voice and crowd, and the corrected total follows', async
 
 test('a new call replaces one still being spoken, and can itself be stopped', async () => {
   const { caller, spoken } = setup();
-  const wait = () => new Promise((r) => setTimeout(r, 200));
+  const wait = () => new Promise((r) => setTimeout(r, 300));
   caller.call(20);
   caller.call(30);
   await wait();
@@ -129,12 +129,18 @@ test('mute silences everything; the voice setting leaves the crowd', () => {
 });
 
 test('unlocking is silent, and happens again only when asked', () => {
-  const { caller, log } = setup();
+  const { caller, log, synth } = setup();
   caller.unlock();
+  synth.speaking = false;
   caller.unlock();
-  assert.deepEqual(log.map((u) => [u.text, u.volume]), [[' ', 0]]);
+  assert.deepEqual(log.map((u) => u.volume), [0]);
+  assert.ok(log[0].text.trim(), 'iOS may never finish an empty phrase');
   caller.unlock(true);
   assert.equal(log.length, 2);
+  synth.speaking = false;
+  caller.left();
+  caller.unlock();
+  assert.equal(log.length, 3, 'unlocks again after the app has been left');
 });
 
 test('a device with no speech still plays, with its crowd', () => {
@@ -144,4 +150,67 @@ test('a device with no speech still plays, with its crowd', () => {
   caller.call(100);
   caller.stop();
   assert.deepEqual(crowd, ['small']);
+});
+
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('nothing is cancelled when nothing is being said', () => {
+  const { caller, log, synth } = setup();
+  caller.stop();
+  caller.call(3);
+  synth.speaking = false;
+  caller.call(4);
+  assert.ok(!log.includes('cancel'));
+});
+
+test('a call iOS swallows is tried once more with its own voice, then reported', async () => {
+  const works = setup({ starts: (n) => n > 1 });
+  works.caller.call(26);
+  const broken = setup({ starts: () => false });
+  broken.caller.call(26);
+  await pause(1900);
+  assert.deepEqual(works.spoken(), ['Twenty-six', 'Twenty-six']);
+  assert.equal(works.log.at(-1).voice, undefined);
+  assert.equal(works.caller.status().problem, '');
+  await pause(1700);
+  assert.equal(broken.spoken().length, 2);
+  assert.match(broken.caller.status().problem, /did not start/);
+});
+
+test('a late error from the abandoned try does not disturb the second', async () => {
+  const { caller, log, spoken } = setup({ starts: (n) => n > 1 });
+  caller.call(26);
+  const first = log[0];
+  first.onerror({ error: 'synthesis-failed' });
+  await pause(300);
+  first.onerror({ error: 'canceled' });
+  await pause(300);
+  assert.deepEqual(spoken(), ['Twenty-six', 'Twenty-six']);
+  assert.equal(caller.status().progress, 'speaking');
+});
+
+test('stopping also stops the second try', async () => {
+  const { caller, spoken } = setup({ starts: () => false });
+  caller.call(26);
+  caller.stop();
+  await pause(1900);
+  assert.equal(spoken().length, 1);
+});
+
+test('no voices at all: still asks for British English, and says so', () => {
+  const { caller, log } = setup({ voices: [] });
+  caller.call(7);
+  assert.deepEqual([log[0].lang, log[0].voice], ['en-GB', undefined]);
+  assert.match(caller.status().voice, /chosen by the device/);
+  assert.equal(caller.status().found, 0);
+});
+
+test('Test sound speaks with the caller off, but not when muted', () => {
+  const { caller, spoken, crowd } = setup();
+  caller.setVoice(false);
+  caller.test();
+  assert.deepEqual([spoken(), cheers(crowd)], [['One hundred', 'and eighty!'], ['huge']]);
+  caller.setMuted(true);
+  caller.test();
+  assert.equal(spoken().length, 2);
 });

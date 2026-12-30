@@ -19,7 +19,19 @@
   --raised: inset 0 1px 0 rgba(255, 248, 230, .22), inset 0 -3px 0 rgba(0, 0, 0, .32), 0 3px 5px rgba(0, 0, 0, .55);
   --sunk: inset 0 2px 8px rgba(0, 0, 0, .75), 0 1px 0 rgba(255, 248, 230, .08);
   color-scheme: dark;
+  /* Clear space above and below every screen. */
+  --top: calc(env(safe-area-inset-top) + 6px);
+  --bottom: calc(env(safe-area-inset-bottom) + 8px);
 }
+/* iOS 26 and later blur a Home Screen app's page behind the status bar and for about 45px
+   below it. --bar is that bar's height, for when iOS wrongly reports it as nothing. */
+.ios-app {
+  --bar: 20px;
+  --top: calc(max(env(safe-area-inset-top), var(--bar)) + 53px);
+  --bottom: max(8px, calc(env(safe-area-inset-bottom) - 14px));
+}
+@media (max-width: 500px) and (min-height: 750px) { .ios-app { --bar: 59px; } }
+@media (min-width: 700px) { .ios-app { --bar: 32px; } }
 
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
@@ -52,8 +64,8 @@ body {
   overflow: hidden auto;
   overscroll-behavior: none;
   z-index: 0;
-  padding: calc(env(safe-area-inset-top) + 6px) calc(env(safe-area-inset-right) + 12px)
-           calc(env(safe-area-inset-bottom) + 8px) calc(env(safe-area-inset-left) + 12px);
+  padding: var(--top) calc(env(safe-area-inset-right) + 12px)
+           var(--bottom) calc(env(safe-area-inset-left) + 12px);
 }
 /* iOS opens Home Screen apps short, leaving a dead strip at the bottom, unless the page
    itself asks for the whole screen. */
@@ -98,6 +110,9 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--cream); out
 .voice span { display: none; }
 .start .voice { width: auto; padding: 0 8px; grid-auto-flow: column; gap: 6px; color: var(--muted); font-size: 19px; font-weight: 600; white-space: nowrap; }
 .start .voice span { display: inline; }
+.check { display: grid; gap: 4px; justify-items: center; text-align: center; }
+.check .btn { width: auto; min-height: 44px; padding: 4px 22px; font-size: 18px; }
+.check p { font-size: 13px; line-height: 1.25; color: var(--muted); overflow-wrap: anywhere; }
 .sound .gap { stroke: #191714; stroke-width: 6; }
 
 /* Double and Treble: each lights up for one dart. */
@@ -287,7 +302,7 @@ input::placeholder { color: #8b826f; font-weight: 500; }
 
 /* ---- history ---- */
 .history h2 { font-size: 32px; }
-.history header { position: sticky; top: calc(-6px - env(safe-area-inset-top)); z-index: 1; margin: calc(-6px - env(safe-area-inset-top)) -12px 0; padding: calc(6px + env(safe-area-inset-top)) 12px 0; background: #1f1911; }
+.history header { position: sticky; top: calc(-1 * var(--top)); z-index: 1; margin: calc(-1 * var(--top)) -12px 0; padding: var(--top) 12px 0; background: #1f1911; }
 .best { text-align: center; padding: 14px; margin: 12px 0 6px; border: 1px solid var(--wire); border-radius: 7px; background: #171614 var(--grain); box-shadow: 0 4px 9px rgba(0, 0, 0, .6); display: grid; }
 .best b { font-size: 72px; color: var(--brass); }
 .best span { color: var(--muted); }
@@ -357,8 +372,19 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   .swap { font-size: 18px; gap: 1px; }
   .swap h3 { font-size: 24px; }
   .start h1 { font-size: 42px; }
+  .start input { height: 46px; }
   .stage { min-height: 110px; }
   .walkon { min-height: 220px; }
+}
+
+/* A small iPhone opened from the Home Screen, with the space above given up to the blur. */
+@media (max-height: 740px) {
+  .ios-app .game .pad { min-height: 240px; }
+  .ios-app .score .num { --size: 54px; line-height: 54px; }
+  .ios-app .start .stage, .ios-app .bull .stage { min-height: 100px; }
+  .start .btn.big { min-height: 52px; }
+  .check .btn { min-height: 38px; }
+  .check p { font-size: 12px; line-height: 1.15; }
 }
 
 /* ---- iPad: bigger everything ---- */
@@ -371,6 +397,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   .sound { width: 64px; min-height: 56px; }
   .sound svg { width: 38px; height: 38px; }
   .start .voice { font-size: 25px; padding: 0 14px; }
+  .check .btn { min-height: 54px; font-size: 24px; }
+  .check p { font-size: 17px; }
   .beds { gap: 12px; }
   .beds button { min-height: 88px; font-size: 46px; }
 
@@ -476,7 +504,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   .game .score + .score { box-shadow: inset 0 1px 0 var(--wire), inset 0 2px 12px rgba(0, 0, 0, .6); }
   .game .score .who { grid-area: 2 / 1; }
   .game .score .role { grid-area: 3 / 1; }
-  .game .score .num { --size: max(64px, (var(--app-height, 100dvh) - 424px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .47); grid-area: 1 / 2 / -1 / 3; align-self: center; line-height: 1.05; text-align: center; }
+  .game .score .num { --size: max(64px, (var(--app-height, 100dvh) - 410px - var(--top) - var(--bottom)) * .47); grid-area: 1 / 2 / -1 / 3; align-self: center; line-height: 1.05; text-align: center; }
   .strip i { font-size: 33px; }
   .strip b { font-size: 38px; }
   .game .bowl { grid-template: 1.7fr 1fr minmax(80px, .35fr) / 1fr 1fr; }
@@ -485,7 +513,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
   .start .stage, .bull .stage { align-self: stretch; margin: 8px 0; }
   .start .beam, .bull .beam { left: 4%; right: 4%; }
   .start .panel, .bull .panel { padding-right: 16px; }
-  .start h1 { font-size: 150px; }
+  .start h1 { font-size: min(150px, 14dvh); }
   .bull header { position: absolute; top: 0; left: 0; margin: 0; }
 
   .card.two { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
@@ -513,7 +541,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .72); }
 
   .history { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); column-gap: 40px; align-items: start; }
   .history header, .history .empty { grid-column: 1 / -1; }
-  .history .best { position: sticky; top: 70px; margin-top: 22px; padding: 44px 26px; }
+  .history .best { position: sticky; top: 64px; margin-top: 22px; padding: 44px 26px; }
   .history .best b { font-size: 190px; }
 }
 

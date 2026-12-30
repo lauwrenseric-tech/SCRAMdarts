@@ -3,7 +3,7 @@
  * After changing any file, raise VERSION so phones pick up the new copy
  * (it takes effect the next time the app is opened).
  */
-const VERSION = 5;
+const VERSION = 6;
 const CACHE = 'scram-v' + VERSION;
 const FILES = [
   './', 'index.html', 'style.css', 'rules.js', 'store.js', 'board.js', 'fx.js', 'caller.js', 'app.js', 'ranchers.ttf',
